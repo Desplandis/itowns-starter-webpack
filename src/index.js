@@ -2,6 +2,7 @@ import * as itowns from 'itowns';
 import GuiTools from 'itowns-gui-tools';
 import * as itownsDebug from 'itowns-debug';
 import * as THREE from 'three';
+import { setupShading, createLitMaterial } from './shading.js';
 
 var scaler, tile, meshes = [];
 // Get our `<div id="viewerId">` element. When creating a `View`, a canvas will
@@ -17,11 +18,11 @@ var placement = {
 // Create an empty Globe View
 const view = new itowns.GlobeView(viewerDiv, placement);
 
-var ambLight = new THREE.AmbientLight(0xffffff, 0.2);
-view.scene.add(ambLight);
-
 // Debug UI: dat.gui layer panel + tile debug overlay
 const menuGlobe = new GuiTools('menuDiv', view);
+
+// Sun/ambient lighting, haze and post-processing (AO, sky, grading).
+setupShading(view, menuGlobe.gui);
 
 // Declare your data source configuration. In this context, those are the
 // parameters used in the WMTS requests.
@@ -119,20 +120,50 @@ scaler = function update(/* dt */) {
     var i;
     var mesh;
     if (meshes.length) {
-        view.notifyChange(view.camera3D, true);
+        view.notifyChange();
     }
     for (i = 0; i < meshes.length; i++) {
         mesh = meshes[i];
         if (mesh) {
             mesh.scale.z = Math.min(
                 1.0, mesh.scale.z + 0.1);
-            mesh.updateMatrixWorld(true);
+            mesh.updateMatrixWorld();
         }
     }
     meshes = meshes.filter(function filter(m) { return m.scale.z < 1; });
 };
 
 view.addFrameRequester(itowns.MAIN_LOOP_EVENTS.BEFORE_RENDER, scaler);
+
+// Distance culling for feature layers. A FeatureGeometryLayer loads data on
+// every visible tile whose level equals zoom.min; with a grazing (horizontal)
+// camera those tiles extend to the horizon, so thousands of far features get
+// fetched, meshed and drawn. This wraps layer.update so tiles farther than
+// `layer.maxDistance` (camera to nearest point of the tile's bounding sphere)
+// neither load nor display their features. The layer's object3d is cleared
+// on every camera move (FeatureGeometryLayer.preUpdate) and re-filled by
+// update() for each tile, so skipping far tiles also hides what they loaded.
+const tileCenter = new THREE.Vector3();
+function limitFeatureDistance(layer, maxDistance) {
+    const originalUpdate = layer.update;
+    layer.maxDistance = maxDistance;
+    layer.update = function updateWithinDistance(context, l, node) {
+        if (node.parent && node.boundingSphere) {
+            tileCenter.copy(node.boundingSphere.center).applyMatrix4(node.matrixWorld);
+            const distance = context.camera.camera3D.position.distanceTo(tileCenter) - node.boundingSphere.radius;
+            if (distance > layer.maxDistance) {
+                return;
+            }
+        }
+        return originalUpdate.call(this, context, l, node);
+    };
+}
+
+function addDistanceGUI(layer, max) {
+    menuGlobe.gui.add(layer, 'maxDistance', 200, max, 100)
+        .name(`${layer.id} max dist (m)`)
+        .onChange(() => view.notifyChange(view.tileLayer));
+}
 
 var lyonExtent = {
     west: 4.568,
@@ -151,9 +182,20 @@ var wfsBuildingSource = new itowns.WFSSource({
     extent: lyonExtent,
 });
 
+// Lit material shared by all building meshes. itowns' default is an unlit
+// MeshBasicMaterial, which makes roofs and walls the same flat colour;
+// flatShading derives face normals in the shader, so the extruded geometry
+// needs no normal attribute.
+const buildingMaterial = createLitMaterial({ vertexColors: true, flatShading: true });
+
 var wfsBuildingLayer = new itowns.FeatureGeometryLayer('WFS Building',{
     batchId: function (property, featureId) { return featureId; },
     onMeshCreated: function scaleZ(mesh) {
+        mesh.traverse((obj) => {
+            if (obj.isMesh) {
+                obj.material = buildingMaterial;
+            }
+        });
         mesh.children.forEach(c => {
             c.scale.z = 0.01;
             meshes.push(c);
@@ -168,6 +210,8 @@ var wfsBuildingLayer = new itowns.FeatureGeometryLayer('WFS Building',{
         extrusion_height: extrudeBuildings } }
 });
 
+limitFeatureDistance(wfsBuildingLayer, 2500);
+addDistanceGUI(wfsBuildingLayer, 8000);
 view.addLayer(wfsBuildingLayer).then( (layer) => itownsDebug.GeometryDebug.createGeometryDebugUI(menuGlobe.gui, view, layer));
 
 function rayoncouronne_m_function(properties) {
@@ -183,10 +227,10 @@ function hauteurtotale_m_function(properties) {
 }
 
 
-const treeTrunkGeometry = new THREE.CylinderGeometry(1, 1, 1, 32);
-const treeTrunkMaterial = new THREE.MeshPhongMaterial({ color: 0x8b4513 });
-const treeCanopyGeometry = new THREE.SphereGeometry(1, 16, 10);
-const treeCanopyMaterial = new THREE.MeshPhongMaterial({ color: 0x00aa00 });
+const treeTrunkGeometry = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true);
+const treeTrunkMaterial = createLitMaterial({ color: 0x8b4513 });
+const treeCanopyGeometry = new THREE.IcosahedronGeometry(1, 1);
+const treeCanopyMaterial = createLitMaterial({ color: 0x3f8f3a });
 const treeTrunkQuaternion = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
 const treeIdentityQuaternion = new THREE.Quaternion();
 
@@ -237,8 +281,12 @@ function buildTreeInstances(featureMesh) {
             matrix.compose(position, treeIdentityQuaternion, scale);
             canopyMesh.setMatrixAt(i, matrix);
         }
-        trunkMesh.instanceMatrix.needsUpdate = true;
-        canopyMesh.instanceMatrix.needsUpdate = true;
+        [trunkMesh, canopyMesh].forEach((m) => {
+            m.instanceMatrix.needsUpdate = true;
+            m.computeBoundingSphere();
+            m.matrixAutoUpdate = false;
+            m.updateMatrix();
+        });
 
         const parent = obj.parent;
         parent.remove(obj);
@@ -261,7 +309,7 @@ var wfsTreesSource = new itowns.WFSSource({
 var wfsTreesLayer = new itowns.FeatureGeometryLayer('WFS Trees', {
     filter: acceptTree,
     source: wfsTreesSource,
-    zoom: { min: 14 },
+    zoom: { min: 16 },
     onMeshCreated: buildTreeInstances,
     style: {
         point: {

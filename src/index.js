@@ -4,6 +4,7 @@ import * as itownsDebug from 'itowns-debug';
 import * as THREE from 'three';
 import { setupShading, createLitMaterial } from './shading.js';
 import { buildTreeInstances } from './trees.js';
+import { addRoofTint, loadRoofTint, setRoofTintStrength, getRoofTintStrength } from './roofTint.js';
 
 var scaler, tile, meshes = [];
 // Get our `<div id="viewerId">` element. When creating a `View`, a canvas will
@@ -187,7 +188,9 @@ var wfsBuildingSource = new itowns.WFSSource({
 // MeshBasicMaterial, which makes roofs and walls the same flat colour;
 // flatShading derives face normals in the shader, so the extruded geometry
 // needs no normal attribute.
-const buildingMaterial = createLitMaterial({ vertexColors: true, flatShading: true });
+// Roofs are also tinted with the colour of the park impact zone they are in
+// (see roofTint.js).
+const buildingMaterial = addRoofTint(createLitMaterial({ vertexColors: true, flatShading: true }));
 
 var wfsBuildingLayer = new itowns.FeatureGeometryLayer('WFS Building',{
     batchId: function (property, featureId) { return featureId; },
@@ -324,6 +327,10 @@ function createIsolinesLayer(file) {
     });
 }
 
+// The impact zones are shown on building roofs; the flat zones on the ground
+// are off by default (the "Ground isochrones" checkbox brings them back).
+const impactDisplay = { groundIsochrones: false, roofTint: getRoofTintStrength() };
+
 function showImpactZone(file) {
     ['isochrones', 'isolines'].forEach((id) => {
         if (view.getLayerById(id)) {
@@ -331,8 +338,11 @@ function showImpactZone(file) {
             menuGlobe.removeLayersGUI(id);
         }
     });
-    view.addLayer(createIsochronesLayer(file)).then(menuGlobe.addLayerGUI.bind(menuGlobe));
+    const isochronesLayer = createIsochronesLayer(file);
+    isochronesLayer.visible = impactDisplay.groundIsochrones;
+    view.addLayer(isochronesLayer).then(menuGlobe.addLayerGUI.bind(menuGlobe));
     view.addLayer(createIsolinesLayer(file)).then(menuGlobe.addLayerGUI.bind(menuGlobe));
+    loadRoofTint(`./layers/GeoJSON/isochrones_${file}.geojson`, view);
 }
 
 // Park selector in the dat.gui panel.
@@ -340,6 +350,15 @@ const parkOptions = {};
 impactZones.forEach((zone) => { parkOptions[zone.label] = zone.file; });
 const parkSelection = { park: 'tete_dor' };
 menuGlobe.gui.add(parkSelection, 'park', parkOptions).name('Park impact zone').onChange(showImpactZone);
+menuGlobe.gui.add(impactDisplay, 'roofTint', 0, 1, 0.05).name('Roof tint')
+    .onChange(value => setRoofTintStrength(value, view));
+menuGlobe.gui.add(impactDisplay, 'groundIsochrones').name('Ground isochrones').onChange((visible) => {
+    const layer = view.getLayerById('isochrones');
+    if (layer) {
+        layer.visible = visible;
+        view.notifyChange(layer);
+    }
+});
 
 showImpactZone(parkSelection.park);
 

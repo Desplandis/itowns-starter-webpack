@@ -3,6 +3,7 @@ import GuiTools from 'itowns-gui-tools';
 import * as itownsDebug from 'itowns-debug';
 import * as THREE from 'three';
 import { setupShading, createLitMaterial } from './shading.js';
+import { buildTreeInstances } from './trees.js';
 
 var scaler, tile, meshes = [];
 // Get our `<div id="viewerId">` element. When creating a `View`, a canvas will
@@ -22,7 +23,7 @@ const view = new itowns.GlobeView(viewerDiv, placement);
 const menuGlobe = new GuiTools('menuDiv', view);
 
 // Sun/ambient lighting, haze and post-processing (AO, sky, grading).
-setupShading(view, menuGlobe.gui);
+window.__shading = setupShading(view, menuGlobe.gui); window.__view = view;
 
 // Declare your data source configuration. In this context, those are the
 // parameters used in the WMTS requests.
@@ -213,87 +214,6 @@ var wfsBuildingLayer = new itowns.FeatureGeometryLayer('WFS Building',{
 limitFeatureDistance(wfsBuildingLayer, 2500);
 addDistanceGUI(wfsBuildingLayer, 8000);
 view.addLayer(wfsBuildingLayer).then( (layer) => itownsDebug.GeometryDebug.createGeometryDebugUI(menuGlobe.gui, view, layer));
-
-function rayoncouronne_m_function(properties) {
-    return properties.rayoncouronne_m || 5;
-}
-
-function hauteurfut_m_function(properties) {
-    return properties.hauteurfut_m || 5;
-}
-
-function hauteurtotale_m_function(properties) {
-    return properties.hauteurtotale_m || 10;
-}
-
-
-const treeTrunkGeometry = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true);
-const treeTrunkMaterial = createLitMaterial({ color: 0x8b4513 });
-const treeCanopyGeometry = new THREE.IcosahedronGeometry(1, 1);
-const treeCanopyMaterial = createLitMaterial({ color: 0x3f8f3a });
-const treeTrunkQuaternion = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
-const treeIdentityQuaternion = new THREE.Quaternion();
-
-// style.point.model.object (itowns' built-in point->3D-model instancing)
-// ignores style.point.base_altitude entirely: pointsToInstancedMeshes()
-// in itowns' Feature2Mesh.js positions instances from the raw, un-draped
-// feature vertices, unlike featureToPoint() which is the only path that
-// actually applies base_altitude. So instead of using model.object, we
-// let itowns build its normal (but hidden) point sprite - which DOES get
-// correctly terrain-draped via altitudeLine - and build our own trunk +
-// canopy InstancedMesh from those already-correct positions here.
-function buildTreeInstances(featureMesh) {
-    const pointMeshes = [];
-    featureMesh.traverse((obj) => {
-        if (obj.isPoints && obj.feature) {
-            pointMeshes.push(obj);
-        }
-    });
-
-    const matrix = new THREE.Matrix4();
-    const position = new THREE.Vector3();
-    const scale = new THREE.Vector3();
-
-    pointMeshes.forEach((obj) => {
-        const positions = obj.geometry.attributes.position.array;
-        const geometries = obj.feature.geometries;
-        const count = geometries.length;
-
-        const trunkMesh = new THREE.InstancedMesh(treeTrunkGeometry, treeTrunkMaterial, count);
-        const canopyMesh = new THREE.InstancedMesh(treeCanopyGeometry, treeCanopyMaterial, count);
-
-        for (let i = 0; i < count; i++) {
-            const gx = positions[i * 3];
-            const gy = positions[i * 3 + 1];
-            const gz = positions[i * 3 + 2] - 2;
-            const properties = geometries[i].properties;
-            const trunkRadius = 1.5;
-            const trunkHeight = hauteurfut_m_function(properties);
-            const canopyRadius = rayoncouronne_m_function(properties);
-
-            position.set(gx, gy, gz + trunkHeight / 2);
-            scale.set(trunkRadius, trunkHeight, trunkRadius);
-            matrix.compose(position, treeTrunkQuaternion, scale);
-            trunkMesh.setMatrixAt(i, matrix);
-
-            position.set(gx, gy, gz + trunkHeight - canopyRadius / 3);
-            scale.set(canopyRadius, canopyRadius, canopyRadius / 2);
-            matrix.compose(position, treeIdentityQuaternion, scale);
-            canopyMesh.setMatrixAt(i, matrix);
-        }
-        [trunkMesh, canopyMesh].forEach((m) => {
-            m.instanceMatrix.needsUpdate = true;
-            m.computeBoundingSphere();
-            m.matrixAutoUpdate = false;
-            m.updateMatrix();
-        });
-
-        const parent = obj.parent;
-        parent.remove(obj);
-        obj.geometry.dispose();
-        parent.add(trunkMesh, canopyMesh);
-    });
-}
 
 // Vegetation layer: alignment trees from Métropole de Lyon's WFS.
 var wfsTreesSource = new itowns.WFSSource({

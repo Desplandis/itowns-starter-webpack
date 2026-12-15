@@ -3,7 +3,8 @@ import * as THREE from 'three';
 
 // Rendering look for the view: sun + ambient lighting on 3D features,
 // distance haze, and one full-screen post-processing pass (screen-space
-// ambient occlusion from the depth buffer, light colour grading). The sky
+// ambient occlusion and outlines from the depth buffer, light colour
+// grading). The sky
 // itself is drawn by iTowns' GlobeView atmosphere.
 //
 // Colour-space convention: iTowns' terrain shader writes its (sRGB) texture
@@ -45,6 +46,8 @@ uniform float aoRadius;      // metres
 uniform float aoStrength;
 uniform float contrast;
 uniform float saturation;
+uniform float outlineStrength;
+uniform float outlineFade;   // metres: outlines fade out beyond this distance
 varying vec2 vUv;
 
 // Logarithmic depth buffer (iTowns default): d = log2(1 + w) / log2(far + 1)
@@ -92,6 +95,28 @@ void main() {
     float ao = 1.0 - aoStrength * clamp(occlusion / weightSum * 2.5, 0.0, 1.0);
     vec3 rgb = color.rgb * ao;
 
+    // Outlines, from the 4 direct neighbours:
+    // - silhouettes: a neighbour noticeably farther away (relative jump), so
+    //   only the front object gets the line;
+    // - creases (roof edges, wall corners): 1/w is linear on screen across a
+    //   plane, so its discrete second derivative is ~0 on faces and peaks on
+    //   edges.
+    if (outlineStrength > 0.0) {
+        vec2 tx = vec2(texel.x, 0.0);
+        vec2 ty = vec2(0.0, texel.y);
+        float wl = viewDepth(vUv - tx);
+        float wr = viewDepth(vUv + tx);
+        float wd = viewDepth(vUv - ty);
+        float wu = viewDepth(vUv + ty);
+        float jump = (max(max(wl, wr), max(wd, wu)) - w0) / w0;
+        float silhouette = smoothstep(0.03, 0.08, jump);
+        float inv0 = 1.0 / w0;
+        float curvature = (abs(1.0 / wl + 1.0 / wr - 2.0 * inv0) + abs(1.0 / wd + 1.0 / wu - 2.0 * inv0)) * w0;
+        float crease = smoothstep(0.004, 0.012, curvature) * (1.0 - silhouette);
+        float fade = 1.0 - smoothstep(outlineFade * 0.4, outlineFade, w0);
+        rgb *= 1.0 - outlineStrength * fade * max(silhouette, 0.6 * crease);
+    }
+
     // Light grading.
     float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     rgb = mix(vec3(luma), rgb, saturation);
@@ -106,10 +131,12 @@ export function setupShading(view, gui) {
 
     const settings = {
         postProcessing: true,
-        aoStrength: 0.5,
+        aoStrength: 0.4,
         aoRadius: 4,
         contrast: 1.06,
         saturation: 1.1,
+        outlineStrength: 0.5,
+        outlineFade: 3000,
         haze: true,
         sunAzimuth: 215,
         sunElevation: 40,
@@ -187,6 +214,8 @@ export function setupShading(view, gui) {
             aoStrength: { value: settings.aoStrength },
             contrast: { value: settings.contrast },
             saturation: { value: settings.saturation },
+            outlineStrength: { value: settings.outlineStrength },
+            outlineFade: { value: settings.outlineFade },
         },
         depthTest: false,
         depthWrite: false,
@@ -222,6 +251,8 @@ export function setupShading(view, gui) {
         u.aoStrength.value = settings.aoStrength;
         u.contrast.value = settings.contrast;
         u.saturation.value = settings.saturation;
+        u.outlineStrength.value = settings.outlineStrength;
+        u.outlineFade.value = settings.outlineFade;
 
         renderer.clear();
         renderer.render(postScene, postCamera);
@@ -238,6 +269,8 @@ export function setupShading(view, gui) {
     folder.add(settings, 'aoRadius', 1, 30, 0.5).name('AO radius (m)').onChange(redraw);
     folder.add(settings, 'contrast', 0.8, 1.4, 0.01).name('Contrast').onChange(redraw);
     folder.add(settings, 'saturation', 0, 2, 0.05).name('Saturation').onChange(redraw);
+    folder.add(settings, 'outlineStrength', 0, 1, 0.05).name('Outlines').onChange(redraw);
+    folder.add(settings, 'outlineFade', 500, 10000, 100).name('Outline fade (m)').onChange(redraw);
     folder.add(settings, 'haze').name('Haze').onChange(redraw);
     folder.add(settings, 'sunAzimuth', 0, 360, 1).name('Sun azimuth (°)').onChange(updateLights);
     folder.add(settings, 'sunElevation', 5, 90, 1).name('Sun elevation (°)').onChange(updateLights);

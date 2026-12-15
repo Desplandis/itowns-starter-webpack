@@ -23,7 +23,7 @@ const view = new itowns.GlobeView(viewerDiv, placement);
 const menuGlobe = new GuiTools('menuDiv', view);
 
 // Sun/ambient lighting, haze and post-processing (AO, sky, grading).
-window.__shading = setupShading(view, menuGlobe.gui); window.__view = view;
+setupShading(view, menuGlobe.gui);
 
 // Declare your data source configuration. In this context, those are the
 // parameters used in the WMTS requests.
@@ -287,13 +287,17 @@ function createIsochronesLayer(file) {
             crs: 'EPSG:3857',
             format: 'application/json',
         }),
+        // Soft tinted zones with a thin border in the zone's own colour
+        // (rather than an opaque fill with a white outline).
         style: {
             fill: {
                 color: properties => properties.color || 'blue',
-                opacity: 0.5,
+                opacity: 0.28,
             },
             stroke: {
-                color: 'white',
+                color: properties => properties.color || 'blue',
+                opacity: 0.85,
+                width: 2,
             },
         },
     });
@@ -308,14 +312,13 @@ function createIsolinesLayer(file) {
             crs: 'EPSG:3857',
             format: 'application/json',
         }),
+        // Street segments coloured by travel-time category. Category 0
+        // (black, no travel time class) is hidden.
         style: {
-            fill: {
-                color: properties => properties.color,
-                opacity: 0.5,
-            },
             stroke: {
                 color: properties => properties.color || 'white',
-                width: 4
+                opacity: properties => (properties.iso_cat_merged ? 0.95 : 0),
+                width: 3,
             },
         },
     });
